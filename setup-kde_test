@@ -484,6 +484,23 @@ MOCK
     assert_not_called "node $TEST_TMPDIR"
 }
 
+# A step of tide for KDE's setup that couldn't be done is shown, as setup.mjs
+# said it, and the run goes on to apply the shortcuts.
+test_tide_setup_step_failing_shows_why() {
+    add_tide_kde_mocks
+    cat > "$TEST_TMPDIR/bin/node" <<MOCK
+#!/bin/sh
+printf "%s\\n" "node \$*" >> "$CALLS"
+echo "couldn't start tide in this session (no KWin); it starts at the next login" >&2
+exit 1
+MOCK
+    run_kde
+    assert_status 0 &&
+    assert_output_contains "couldn't start tide in this session (no KWin)" &&
+    assert_output_contains "some of tide for KDE's setup didn't apply" &&
+    assert_called "kdeshortcut.py --quiet --journal"
+}
+
 # tide's window decoration is built by default, after tide for KDE is
 # installed and before its setup, which chooses a decoration that's there.
 test_tide_builds_its_decoration_before_setup() {
@@ -1716,7 +1733,7 @@ test_outside_plasma_writes_config_without_warnings() {
     run_kde --no-install
     assert_status 0 &&
     assert_not_called "kdeshortcut.py" &&
-    assert_not_called "qdbus6 org.kde.KWin /KWin reconfigure" &&
+    assert_not_called "org.kde.KWin.reconfigure" &&
     assert_output_contains "the shortcuts apply at the next Plasma login" &&
     assert_output_lacks "could not reload KWin" &&
     assert_output_lacks "Warning" &&
@@ -1732,6 +1749,28 @@ test_in_plasma_without_qdbus_applies_live() {
     assert_status 0 &&
     assert_called "kdeshortcut.py --quiet --journal" &&
     assert_output_contains "Shortcuts are live"
+}
+
+# In Plasma with gdbus but no qdbus (Fedora names it qdbus-qt6), KWin is
+# still reloaded, through gdbus, and nothing says qdbus is missing.
+test_in_plasma_without_qdbus_reloads_kwin_through_gdbus() {
+    rm -f "$TEST_TMPDIR/bin/qdbus6" "$TEST_TMPDIR/bin/qdbus"
+    run_kde --no-install
+    assert_status 0 &&
+    assert_called "gdbus call --session --dest org.kde.KWin --object-path /KWin --method org.kde.KWin.reconfigure" &&
+    assert_output_lacks "qdbus not found"
+}
+
+# Krohnkite and Dim Inactive are reloaded through gdbus too, the script's
+# path quoted, as gdbus would otherwise take a backslash in it as an escape.
+test_krohnkite_without_qdbus_reloads_through_gdbus() {
+    rm -f "$TEST_TMPDIR/bin/qdbus6" "$TEST_TMPDIR/bin/qdbus"
+    mkdir -p "$TEST_TMPDIR/home/.local/share/kwin/scripts/krohnkite/contents/ui"
+    touch "$TEST_TMPDIR/home/.local/share/kwin/scripts/krohnkite/contents/ui/main.qml"
+    run_kde --no-install
+    assert_status 0 &&
+    assert_called "--object-path /Scripting --method org.kde.kwin.Scripting.loadDeclarativeScript \"$TEST_TMPDIR/home/.local/share/kwin/scripts/krohnkite/contents/ui/main.qml\" \"krohnkite\"" &&
+    assert_called "--object-path /Effects --method org.kde.kwin.Effects.loadEffect \"diminactive\""
 }
 
 # --live-shortcuts is still accepted, for a caller that wants to state the
@@ -2246,6 +2285,10 @@ run_test "outside Plasma, the config is written without warnings" \
     test_outside_plasma_writes_config_without_warnings
 run_test "in Plasma without qdbus, the shortcuts still go live" \
     test_in_plasma_without_qdbus_applies_live
+run_test "in Plasma without qdbus, KWin is reloaded through gdbus" \
+    test_in_plasma_without_qdbus_reloads_kwin_through_gdbus
+run_test "without qdbus, Krohnkite and Dim Inactive reload through gdbus" \
+    test_krohnkite_without_qdbus_reloads_through_gdbus
 run_test "--live-shortcuts is accepted" \
     test_live_shortcuts_flag_is_accepted
 run_test "--no-live-shortcuts skips the running session" \
@@ -2296,6 +2339,7 @@ run_test "--no-install clones nothing" test_tide_no_install_leaves_a_missing_che
 run_test "--no-install installs the checkout unpulled" test_tide_no_install_installs_a_checkout_unpulled
 run_test "tide for KDE without node warns" test_tide_without_node_warns
 run_test "a failed tide for KDE install warns" test_tide_failed_install_warns
+run_test "a failed step of tide for KDE's setup shows why" test_tide_setup_step_failing_shows_why
 run_test "tide's decoration is built before tide for KDE's setup" \
     test_tide_builds_its_decoration_before_setup
 run_test "--no-decoration builds no decoration" test_no_decoration_builds_none
