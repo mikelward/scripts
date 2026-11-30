@@ -2282,9 +2282,16 @@ install_os_packages() {
             dnf_install zoxide \
                 || warn "could not install zoxide; z/zi directory jumps will be unavailable"
             # keyd, for Caps Lock held with the arrows (configure_keyd), in
-            # its own transaction: Fedora's own repositories may not have it.
-            dnf_install keyd \
-                || warn "could not install keyd; Caps Lock with the arrows won't be Home, End, Page Up and Page Down"
+            # its own transaction. Fedora's repositories don't have it, so
+            # where dnf has none it's built from source (install_keyd_source).
+            # A query that fails tries the install anyway.
+            if _k_found=$(dnf -q repoquery --available keyd </dev/null 2>/dev/null) \
+                    && test -z "$_k_found"; then
+                install_keyd_source
+            else
+                dnf_install keyd \
+                    || warn "could not install keyd; Caps Lock with the arrows won't be Home, End, Page Up and Page Down"
+            fi
             # Its own step, as with zoxide: dnf aborts the lot on one unknown
             # name, and the shell config skips it when it's missing.
             dnf_install zsh-autosuggestions \
@@ -4153,6 +4160,66 @@ RULE
     fi
 }
 
+# keyd where dnf has none, as on Fedora, built from its pinned release. A tag
+# can be moved, so the clone must be exactly this commit.
+KEYD_REPO=https://github.com/rvaiya/keyd.git
+KEYD_TAG=v2.6.0
+KEYD_COMMIT=7c0aecb8bfd34dc8642bf4eefd2e59c89e61cec3
+
+# install_keyd_source: builds keyd as the user and installs it as root into
+# /usr/local, with its systemd unit, as keyd's README does. A keyd already
+# installed is left alone, but for one in /usr/local older than the pin,
+# which is replaced and, if it's running, restarted. The build needs cc and
+# make, which @development-tools brings. A failure only warns: without keyd,
+# configure_keyd says so. SETUP_SYSROOT is for the tests.
+install_keyd_source() {
+    ks_have=
+    if ks_have=$(command -v keyd 2>/dev/null); then
+        if test "$ks_have" != "${SETUP_SYSROOT:-}/usr/local/bin/keyd"; then
+            detail "Skipping keyd's build: $ks_have is installed"
+            return 0
+        fi
+        # It says "keyd v2.6.0 (7c0aecb)".
+        ks_version=$("$ks_have" -v 2>/dev/null | awk '{ print $2 }')
+        if test -n "$ks_version" && test "$(printf '%s\n%s\n' "$ks_version" "$KEYD_TAG" | sort -V | head -n 1)" = "$KEYD_TAG"; then
+            detail "Skipping keyd's build: $ks_version is installed"
+            return 0
+        fi
+    fi
+    info "Building keyd $KEYD_TAG, which dnf doesn't have"
+    if ! ks_dir=$(mktemp -d); then
+        warn "could not make a directory to build keyd in, so Caps Lock with the arrows won't be Home, End, Page Up and Page Down"
+        return 0
+    fi
+    ks_src="$ks_dir/keyd"
+    ks_commit=
+    if ! run_logged git clone -c advice.detachedHead=false --quiet --depth 1 \
+            --branch "$KEYD_TAG" "$KEYD_REPO" "$ks_src"; then
+        warn "could not download keyd, so Caps Lock with the arrows won't be Home, End, Page Up and Page Down"
+    elif ! ks_commit=$(git -C "$ks_src" rev-parse HEAD) || test "$ks_commit" != "$KEYD_COMMIT"; then
+        warn "keyd's $KEYD_TAG tag is commit ${ks_commit:-unreadable}, not the pinned $KEYD_COMMIT, so it isn't built"
+    elif ! run_logged make -C "$ks_src"; then
+        warn "could not build keyd, so Caps Lock with the arrows won't be Home, End, Page Up and Page Down"
+    elif ! sudo_logged make -C "$ks_src" PREFIX=/usr/local install; then
+        warn "could not install keyd, so Caps Lock with the arrows won't be Home, End, Page Up and Page Down"
+    else
+        # systemd sees the new unit after a reload, and SELinux labels new
+        # files by their directory, not their path, until restorecon.
+        sudo_or_warn systemctl daemon-reload \
+            || warn "systemd hasn't read keyd's unit, so keyd waits for the next boot"
+        if command -v restorecon >/dev/null 2>&1; then
+            sudo_or_warn restorecon /usr/local/bin/keyd /usr/local/bin/keyd-application-mapper \
+                /usr/local/lib/systemd/system/keyd.service /usr/local/lib/sysusers.d/keyd.conf \
+                || warn "could not give keyd's files their SELinux labels, so keyd may not start"
+        fi
+        if test -n "$ks_have"; then
+            sudo_or_warn systemctl try-restart keyd \
+                || warn "could not restart keyd; the new one waits for the next boot"
+        fi
+    fi
+    rm -rf "$ks_dir" || warn "couldn't remove keyd's build in $ks_dir"
+}
+
 # Caps Lock held with the arrows is Home, End, Page Up and Page Down, and
 # with Ctrl Ctrl+Home and Ctrl+End, the document's start and end, since keyd
 # keeps the modifiers held: the same keys as a MacBook's Fn, and as conf's
@@ -4160,9 +4227,9 @@ RULE
 # ends: Alt+Home is a browser's home page. A Caps Lock tap is still Caps
 # Lock, which configure_keyboard's compose:caps makes Compose; keyd sends it
 # as the key comes up, when no other key went down. keyd reads physical keys, before
-# the layout, so Dvorak doesn't move them. Its package is install_os_packages'
-# to install; without it this only says so. A config setup didn't write is
-# left alone. Debian's package names the command keyd.rvaiya, as an older
+# the layout, so Dvorak doesn't move them. install_os_packages installs it
+# (install_keyd_source builds it where dnf has none); without it this only
+# says so. A config setup didn't write is left alone. Debian's package names the command keyd.rvaiya, as an older
 # Debian package had the name keyd. SETUP_KEYD_DIR is for the tests.
 configure_keyd() {
     case "$OS" in
