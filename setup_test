@@ -533,8 +533,10 @@ case "${HARNESS_PM_MODE:-ok} \$*" in
         exit 100
         ;;
     # no-extras: the release has no extra wallpapers; unlisted: dnf lists
-    # them but can't install them.
-    "no-extras -q repoquery "*) exit 0 ;;
+    # them but can't install them; no-keyd: dnf has no keyd, as Fedora's
+    # repositories don't.
+    "no-extras -q repoquery "*backgrounds*) exit 0 ;;
+    "no-keyd -q repoquery "*" keyd") exit 0 ;;
     *" -q repoquery "*) echo "\$4-1.0-1.noarch"; exit 0 ;;
     "unlisted install "*backgrounds-extras*)
         echo "Failed to resolve the transaction:" >&2
@@ -618,6 +620,8 @@ UPGRADE_FAILED=no
 UPGRADE_STAMP='$linux_stamp'
 SETUP_APT_RETRY=${HARNESS_RETRY:+$linux_tmpdir/apt-retry}
 $(extract_functions "setup_color paint info detail warn note_problem $QUIET_FUNCTIONS sudo_or_warn resolve_upgrade record_upgrade install_packages retry_busy_apt")
+# run_install_keyd_source tests the build itself.
+install_keyd_source() { printf '%s\\n' 'install_keyd_source' >> '$linux_calls'; }
 resolve_upgrade
 install_packages
 test -z \"\$SETUP_APT_RETRY\" || retry_busy_apt
@@ -6125,6 +6129,162 @@ test_keyd_installed_on_its_own() {
     assert_eq "$(sed -n '/^configure_keyd$/{n;p;}' "$SETUP")" "configure_keyboard"
 }
 
+# Fedora's repositories have no keyd, so it's built rather than asked of
+# dnf, whose failure would show; where dnf has one, it's installed.
+test_keyd_built_where_dnf_has_none() {
+    HARNESS_PM_MODE=no-keyd run_linux_packages redhat
+    assert_status 0 &&
+    assert_output_contains "BOOTSTRAP_CONTINUED" &&
+    assert_calls_contain "install_keyd_source" &&
+    assert_calls_lack "dnf install -y --setopt=best=False keyd" || { echo "  (no package)"; return 1; }
+    run_linux_packages redhat
+    assert_status 0 &&
+    assert_calls_contain "dnf install -y --setopt=best=False keyd" &&
+    assert_calls_lack "install_keyd_source" || { echo "  (packaged)"; return 1; }
+}
+
+# Run install_keyd_source against a local tagged repo standing in for
+# rvaiya/keyd, whose Makefile builds a bin/keyd that says the pinned version,
+# with a sandboxed system root. setup's own KEYD_* lines are replayed, then
+# the repo and the pinned commit are pointed at the fixture. sudo only
+# records what it's asked; make install would write to the real /usr/local.
+#   $1  the keyd already installed (default none): none | old (an earlier
+#       pin's, in /usr/local) | pinned (this pin's, in /usr/local) | newer
+#       (in /usr/local) | system (a package's, elsewhere)
+#   $2  the fixture's tag (default pinned): pinned | moved (names a later
+#       commit) | missing (none, so the clone fails) | broken (won't build)
+# Leaves $calls set to what sudo was asked, and $ks_built to whether make
+# built keyd.
+run_install_keyd_source() {
+    ks_seed="${1:-none}"
+    ks_tag="${2:-pinned}"
+    ks_tmp="$(mktemp -d)"
+    ks_root="$ks_tmp/root"
+    mkdir -p "$ks_tmp/bin" "$ks_root/usr/local/bin" "$ks_root/usr/bin"
+    cat > "$ks_tmp/gitconfig" <<'CONFIG'
+[user]
+	name = t
+	email = t@example.com
+[commit]
+	gpgSign = false
+[tag]
+	gpgSign = false
+[protocol "file"]
+	allow = always
+CONFIG
+    ks_git() {
+        GIT_CONFIG_GLOBAL="$ks_tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 git "$@"
+    }
+    ks_consts="$(grep '^KEYD_' "$SETUP")"
+    ks_tag_name="$(printf '%s\n' "$ks_consts" | sed -n 's/^KEYD_TAG=//p')"
+    ks_git init -q "$ks_tmp/repo"
+    if test "$ks_tag" = broken; then
+        printf 'all:\n\tfalse\n' > "$ks_tmp/repo/Makefile"
+    else
+        printf 'all:\n\tmkdir -p bin && touch bin/keyd && echo built > %s\n' "$ks_tmp/built" \
+            > "$ks_tmp/repo/Makefile"
+    fi
+    ks_git -C "$ks_tmp/repo" add Makefile
+    ks_git -C "$ks_tmp/repo" commit -q -m keyd
+    ks_pinned="$(ks_git -C "$ks_tmp/repo" rev-parse HEAD)"
+    if test "$ks_tag" = moved; then
+        ks_git -C "$ks_tmp/repo" commit -q --allow-empty -m moved
+    fi
+    if test "$ks_tag" != missing; then
+        ks_git -C "$ks_tmp/repo" tag "$ks_tag_name"
+    fi
+    case "$ks_seed" in
+        old) ks_have="$ks_root/usr/local/bin/keyd" ks_version=v2.4.3 ;;
+        pinned) ks_have="$ks_root/usr/local/bin/keyd" ks_version=$ks_tag_name ;;
+        newer) ks_have="$ks_root/usr/local/bin/keyd" ks_version=v99.0.0 ;;
+        system) ks_have="$ks_root/usr/bin/keyd" ks_version=v2.4.3 ;;
+        *) ks_have= ;;
+    esac
+    if test -n "$ks_have"; then
+        printf '#!/bin/sh\necho "keyd %s (abcdef0)"\n' "$ks_version" > "$ks_have"
+        chmod +x "$ks_have"
+    fi
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "$ks_tmp/calls" > "$ks_tmp/bin/sudo"
+    printf '#!/bin/sh\nexit 0\n' > "$ks_tmp/bin/restorecon"
+    chmod +x "$ks_tmp/bin/sudo" "$ks_tmp/bin/restorecon"
+
+    set +e
+    output="$(PATH="$ks_tmp/bin:$ks_root/usr/local/bin:$ks_root/usr/bin:$PATH" \
+        SETUP_SYSROOT="$ks_root" SETUP_LOG=- \
+        GIT_CONFIG_GLOBAL="$ks_tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
+        sh -c "set -e
+SUDO=yes
+$ks_consts
+KEYD_REPO='file://$ks_tmp/repo'
+KEYD_COMMIT='$ks_pinned'
+$(extract_functions "setup_color paint info detail warn note_problem $QUIET_FUNCTIONS sudo_or_warn install_keyd_source")
+install_keyd_source
+echo BOOTSTRAP_CONTINUED" 2>&1)"
+    status=$?
+    set -e
+    calls="$(cat "$ks_tmp/calls" 2>/dev/null)"
+    ks_built=no
+    test -f "$ks_tmp/built" && ks_built=yes
+    rm -rf "$ks_tmp"
+}
+
+# The pin is a real tag and a full commit, so a clone can be held to it.
+test_keyd_pin_is_complete() {
+    assert_source_contains '^KEYD_REPO=https://github.com/rvaiya/keyd.git$' &&
+    assert_source_contains '^KEYD_TAG=v[0-9][0-9.]*$' &&
+    assert_source_contains '^KEYD_COMMIT=[0-9a-f]\{40\}$'
+}
+
+# Built as the user, installed as root into /usr/local, and systemd told.
+test_keyd_built_from_source() {
+    run_install_keyd_source
+    assert_status 0 &&
+    assert_output_contains "BOOTSTRAP_CONTINUED" &&
+    assert_eq "$ks_built" yes &&
+    assert_calls_contain "PREFIX=/usr/local install" &&
+    assert_calls_contain "systemctl daemon-reload" &&
+    assert_calls_contain "restorecon /usr/local/bin/keyd" &&
+    assert_calls_lack "try-restart"
+}
+
+# An earlier pin's keyd is replaced, and restarted to run the new one.
+test_keyd_older_build_replaced() {
+    run_install_keyd_source old
+    assert_status 0 &&
+    assert_eq "$ks_built" yes &&
+    assert_calls_contain "PREFIX=/usr/local install" &&
+    assert_calls_contain "systemctl try-restart keyd"
+}
+
+# This pin's keyd, a newer one, or a package's is left as it is.
+test_keyd_installed_build_kept() {
+    for ks_case in pinned newer system; do
+        run_install_keyd_source "$ks_case"
+        assert_status 0 &&
+        assert_eq "$ks_built" no &&
+        assert_eq "$calls" "" || { echo "  ($ks_case)"; return 1; }
+    done
+}
+
+# A moved tag, a failed clone or a failed build only warns, and installs
+# nothing.
+test_keyd_failed_build_not_fatal() {
+    run_install_keyd_source none moved
+    assert_status 0 &&
+    assert_output_contains "BOOTSTRAP_CONTINUED" &&
+    assert_output_contains "not the pinned" &&
+    assert_eq "$ks_built" no &&
+    assert_eq "$calls" "" || { echo "  (moved tag)"; return 1; }
+    run_install_keyd_source none missing
+    assert_status 0 &&
+    assert_output_contains "could not download keyd" &&
+    assert_eq "$calls" "" || { echo "  (no tag)"; return 1; }
+    run_install_keyd_source none broken
+    assert_status 0 &&
+    assert_output_contains "could not build keyd" &&
+    assert_eq "$calls" "" || { echo "  (broken build)"; return 1; }
+}
+
 # --- zsh-autosuggestions without root ---
 
 # Run install_zsh_autosuggestions_home against a local tagged repo standing in
@@ -6687,6 +6847,18 @@ run_test "keyd is configured only on Linux, outside Crostini, with root" \
     test_keyd_linux_only
 run_test "keyd is installed on its own and configured before the layout" \
     test_keyd_installed_on_its_own
+run_test "keyd is built where dnf has none" \
+    test_keyd_built_where_dnf_has_none
+run_test "the keyd pin names a tag and a full commit" \
+    test_keyd_pin_is_complete
+run_test "keyd is built from its pinned release and installed in /usr/local" \
+    test_keyd_built_from_source
+run_test "an earlier pin's keyd is replaced and restarted" \
+    test_keyd_older_build_replaced
+run_test "an installed keyd as new as the pin isn't built again" \
+    test_keyd_installed_build_kept
+run_test "a failed keyd build warns and carries on" \
+    test_keyd_failed_build_not_fatal
 run_test "the zsh-autosuggestions pin names a tag and a full commit" \
     test_zsh_autosuggestions_pin_is_complete
 run_test "--no-root clones zsh-autosuggestions at the pinned commit" \
