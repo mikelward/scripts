@@ -27,6 +27,10 @@ MOCK
     cat > "$TEST_TMPDIR/bin/root" <<MOCK
 #!/bin/sh
 shift
+if test "\$1" = id && test "\$2" = -u; then
+    echo 0
+    exit 0
+fi
 echo "root \$*" >> "$TEST_TMPDIR/calls"
 MOCK
     chmod +x "$TEST_TMPDIR/bin/root"
@@ -412,8 +416,48 @@ test_root_helper_preferred_over_sudo() {
 
 test_sudo_fallback_without_root() {
     rm "$TEST_TMPDIR/bin/root"
+    # Build a PATH free of any host `root` binary so the test passes on
+    # machines that have /usr/local/bin/root installed.
+    no_root_path="$TEST_TMPDIR/bin"
+    old_ifs=$IFS
+    IFS=:
+    for dir in $PATH; do
+        test -n "$dir" || continue
+        test ! -x "$dir/root" || continue
+        no_root_path="$no_root_path:$dir"
+    done
+    IFS=$old_ifs
+    PACKAGE_TEST_PATH="$no_root_path" PACKAGE_BACKEND=apt-get run_package install vim
+    assert_called "sudo apt-get install vim" &&
+    assert_not_called "root"
+}
+
+test_sudo_fallback_when_root_fails() {
+    cat > "$TEST_TMPDIR/bin/root" <<'MOCK'
+#!/bin/sh
+echo "root: Permission denied" >&2
+exit 123
+MOCK
+    chmod +x "$TEST_TMPDIR/bin/root"
     PACKAGE_BACKEND=apt-get run_package install vim
-    assert_called "sudo apt-get install vim"
+    assert_called "sudo apt-get install vim" &&
+    assert_not_called "root"
+}
+
+test_sudo_fallback_when_root_not_uid_zero() {
+    cat > "$TEST_TMPDIR/bin/root" <<MOCK
+#!/bin/sh
+shift
+if test "\$1" = id && test "\$2" = -u; then
+    echo 1000
+    exit 0
+fi
+echo "root \$*" >> "$TEST_TMPDIR/calls"
+MOCK
+    chmod +x "$TEST_TMPDIR/bin/root"
+    PACKAGE_BACKEND=apt-get run_package install vim
+    assert_called "sudo apt-get install vim" &&
+    assert_not_called "root"
 }
 
 test_no_root_for_query_commands() {
@@ -483,6 +527,8 @@ run_test "apt-get rdepends" test_apt_rdepends
 
 run_test "prefers root helper over sudo" test_root_helper_preferred_over_sudo
 run_test "falls back to sudo without root helper" test_sudo_fallback_without_root
+run_test "falls back to sudo when root fails" test_sudo_fallback_when_root_fails
+run_test "falls back to sudo when root does not escalate to uid 0" test_sudo_fallback_when_root_not_uid_zero
 run_test "no privilege escalation for query commands" test_no_root_for_query_commands
 run_test "extra args are passed through" test_extra_args_passed_through
 

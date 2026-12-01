@@ -81,12 +81,25 @@ case "\$1" in
 esac
 exec "\$@"
 MOCK
+    cat > "$TEST_TMPDIR/bin/root" <<MOCK
+#!/bin/sh
+if ! test -f "$TEST_TMPDIR/root_works"; then
+    echo "root: Permission denied" >&2
+    exit 123
+fi
+if test "\$1" = id && test "\$2" = -u; then
+    echo 0
+    exit 0
+fi
+printf "%s\\n" "root \$*" >> "$CALLS"
+exec "\$@"
+MOCK
     cat > "$TEST_TMPDIR/bin/hostname" <<MOCK
 #!/bin/sh
 test -f "$TEST_TMPDIR/hostname_fails" && exit 1
 echo host1
 MOCK
-    chmod +x "$TEST_TMPDIR/bin/sudo" "$TEST_TMPDIR/bin/hostname"
+    chmod +x "$TEST_TMPDIR/bin/sudo" "$TEST_TMPDIR/bin/root" "$TEST_TMPDIR/bin/hostname"
 
     # pmset records its arguments, and `pmset -g batt` answers as a Mac mini
     # does, with no battery: as a laptop does where has_battery is staged,
@@ -2159,6 +2172,38 @@ test_refused_password_leaves_the_sudo_steps_as_steps() {
     assert_output_contains "Skipping the hostname on the lock screen: it needs administrator rights and sudo didn't take a password"
 }
 
+test_prefers_working_root_over_sudo() {
+    touch "$TEST_TMPDIR/root_works"
+    run_macos --wm amethyst
+    assert_status 0 &&
+    assert_called "root defaults write /Library/Preferences/com.apple.loginwindow LoginwindowText host1" &&
+    assert_called "root pmset -c sleep 0 autorestart 1" &&
+    assert_not_called "sudo -v" &&
+    assert_not_called "sudo defaults" &&
+    assert_not_called "sudo pmset"
+}
+
+test_working_root_only_asks_sudo_for_karabiner() {
+    touch "$TEST_TMPDIR/root_works" "$TEST_TMPDIR/sudo_refuses"
+    remove_karabiner
+    run_macos --wm amethyst --ignore-errors
+    assert_status 0 &&
+    assert_called "sudo -v" &&
+    assert_not_called "brew install --cask karabiner-elements" &&
+    assert_output_contains "Karabiner-Elements' installer needs administrator rights and sudo didn't take a password" &&
+    assert_called "root defaults write /Library/Preferences/com.apple.loginwindow LoginwindowText host1" &&
+    assert_called "root pmset -c sleep 0 autorestart 1"
+}
+
+test_no_sudo_with_working_root_calls_neither() {
+    touch "$TEST_TMPDIR/root_works"
+    run_macos --no-sudo --ignore-errors
+    assert_not_called "root " &&
+    assert_not_called "sudo -v" &&
+    assert_not_called "sudo defaults" &&
+    assert_not_called "sudo pmset"
+}
+
 test_no_sudo_leaves_lock_screen_as_a_step() {
     run_macos --no-sudo --ignore-errors
     assert_not_called "LoginwindowText" &&
@@ -3308,6 +3353,12 @@ run_test "--no-sudo asks for no password" \
     test_no_sudo_asks_for_no_password
 run_test "a refused password leaves the sudo steps as steps" \
     test_refused_password_leaves_the_sudo_steps_as_steps
+run_test "prefers working root over sudo without asking for a password" \
+    test_prefers_working_root_over_sudo
+run_test "working root asks sudo only for Karabiner and keeps root steps" \
+    test_working_root_only_asks_sudo_for_karabiner
+run_test "--no-sudo with working root calls neither" \
+    test_no_sudo_with_working_root_calls_neither
 run_test "--no-sudo leaves the lock screen's hostname as a step" \
     test_no_sudo_leaves_lock_screen_as_a_step
 run_test "without a hostname, the lock screen warns" \

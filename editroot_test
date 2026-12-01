@@ -1,0 +1,137 @@
+#!/bin/bash
+# Tests for editroot
+
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT="$SCRIPT_DIR/editroot"
+TESTS_RUN=0
+TESTS_PASSED=0
+TESTS_FAILED=0
+
+# run_it ROOT_MODE ARGS...: run editroot against a read-only file, with stubs
+# for confirm, editor, view, sudo and (per ROOT_MODE) root.
+# ROOT_MODE: works | denied | nonroot | absent
+run_it() {
+    root_mode="$1"
+    shift
+    tmp="$(cd "$(mktemp -d)" && pwd -P)"
+    mkdir "$tmp/bin" "$tmp/work"
+    : > "$tmp/work/ro.txt"
+    chmod 444 "$tmp/work/ro.txt"
+    log="$tmp/calls"
+    : > "$log"
+    printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/confirm"
+    printf '#!/bin/sh\necho "editor $*" >> "%s"\n' "$log" > "$tmp/bin/fake-editor"
+    printf '#!/bin/sh\necho "view $*" >> "%s"\n' "$log" > "$tmp/bin/view"
+    printf '#!/bin/sh\necho "sudo $*" >> "%s"\n' "$log" > "$tmp/bin/sudo"
+    case "$root_mode" in
+        works)
+            cat > "$tmp/bin/root" <<MOCK
+#!/bin/sh
+if test "\$1" = --nohome && test "\$2" = id && test "\$3" = -u; then
+    echo 0
+    exit 0
+fi
+echo "root \$*" >> "$log"
+MOCK
+            ;;
+        denied)
+            cat > "$tmp/bin/root" <<'MOCK'
+#!/bin/sh
+echo "root: Permission denied" >&2
+exit 123
+MOCK
+            ;;
+        nonroot)
+            cat > "$tmp/bin/root" <<MOCK
+#!/bin/sh
+if test "\$1" = --nohome && test "\$2" = id && test "\$3" = -u; then
+    echo 1000
+    exit 0
+fi
+echo "root \$*" >> "$log"
+MOCK
+            ;;
+        absent)
+            ;;
+    esac
+    chmod +x "$tmp/bin"/*
+    # Keep any host `root` off PATH so the absent case stays isolated.
+    clean_path="$tmp/bin"
+    old_ifs=$IFS
+    IFS=:
+    for dir in /usr/bin /bin; do
+        test -d "$dir" || continue
+        test ! -x "$dir/root" || continue
+        clean_path="$clean_path:$dir"
+    done
+    IFS=$old_ifs
+    set +e
+    target="$1"
+    shift
+    if test -w "$tmp/work/ro.txt"; then
+        # Running as uid 0: chmod 444 is still writable, so point at a file
+        # under a missing directory where `test -w` is false even for root.
+        target="missing/$target"
+    fi
+    output="$(cd "$tmp/work" && PATH="$clean_path" EDITOR=fake-editor "$SCRIPT" "$target" "$@" 2>&1)"
+    status=$?
+    set -e
+    calls="$(cat "$log")"
+    expected_file="${target%%:*}"
+}
+
+cleanup() {
+    chmod 644 "$tmp/work/ro.txt" 2>/dev/null || true
+    rm -rf "$tmp"
+}
+
+check() {
+    if test "$status" -ne 0 || test "$calls" != "$1"; then
+        echo "  FAIL: status $status, calls: $calls, expected: $1, output: $output"
+        cleanup
+        return 1
+    fi
+    cleanup
+}
+
+run_test() {
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if "$2"; then
+        echo "ok $TESTS_RUN $1"
+        TESTS_PASSED=$((TESTS_PASSED + 1))
+    else
+        echo "not ok $TESTS_RUN $1"
+        TESTS_FAILED=$((TESTS_FAILED + 1))
+    fi
+}
+
+test_prefers_working_root() {
+    run_it works ro.txt:12
+    check "root --nohome fake-editor $expected_file +12"
+}
+
+test_falls_back_to_sudo_when_root_denied() {
+    run_it denied ro.txt:12
+    check "sudo fake-editor $expected_file +12"
+}
+
+test_falls_back_to_sudo_when_root_not_uid_zero() {
+    run_it nonroot ro.txt:12
+    check "sudo fake-editor $expected_file +12"
+}
+
+test_falls_back_to_sudo_when_root_absent() {
+    run_it absent ro.txt
+    check "sudo fake-editor $expected_file"
+}
+
+run_test "prefers working root over sudo" test_prefers_working_root
+run_test "falls back to sudo when root fails" test_falls_back_to_sudo_when_root_denied
+run_test "falls back to sudo when root does not escalate to uid 0" test_falls_back_to_sudo_when_root_not_uid_zero
+run_test "falls back to sudo when root is absent" test_falls_back_to_sudo_when_root_absent
+
+echo
+echo "$TESTS_RUN tests, $TESTS_PASSED passed, $TESTS_FAILED failed"
+test "$TESTS_FAILED" -eq 0

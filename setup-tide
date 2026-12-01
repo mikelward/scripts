@@ -162,6 +162,33 @@ is_command() {
     test -x "$(command -v "$1")"
 }
 
+# Whether `root` is installed and actually escalates to uid 0, tested once on
+# first use so --no-sudo never probes anything.
+_check_root() {
+    if test -z "${_use_root:-}"; then
+        if command -v root >/dev/null 2>&1 \
+                && _u=$(root id -u </dev/null 2>/dev/null) \
+                && test "$_u" = 0; then
+            _use_root=yes
+        else
+            _use_root=no
+        fi
+    fi
+    test "$_use_root" = yes
+}
+
+# Prefer `root` over `sudo` when `root` exists and works.
+sudo() {
+    if _check_root; then
+        case "${1:-}" in
+            *=*) root env "$@" ;;
+            *) root "$@" ;;
+        esac
+    else
+        command sudo "$@"
+    fi
+}
+
 # Run one privileged command without letting a sudo failure abort the helper
 # under set -e. Mirrors setup's sudo_or_warn: on a box where sudo is allowed
 # for package installs but denied for other commands, a denied lid/service
@@ -216,6 +243,8 @@ sudo_or_warn() {
             case "$_sudo_detail" in
                 "sudo: $_sudo_name: "*) _sudo_detail=${_sudo_detail#"sudo: $_sudo_name: "} ;;
                 "sudo: "*) _sudo_detail=${_sudo_detail#"sudo: "} ;;
+                "root: $_sudo_name: "*) _sudo_detail=${_sudo_detail#"root: $_sudo_name: "} ;;
+                "root: "*) _sudo_detail=${_sudo_detail#"root: "} ;;
                 "$_sudo_name: "*) _sudo_detail=${_sudo_detail#"$_sudo_name: "} ;;
             esac
             if test -z "$_sudo_detail"; then

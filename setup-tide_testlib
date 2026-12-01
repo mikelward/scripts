@@ -129,6 +129,33 @@ for arg; do
 done
 exec /usr/bin/install "$@"
 MOCK
+    # root shadows any real /usr/local/bin/root on the host. It denies by
+    # default so the existing sudo tests exercise sudo; FAKE_ROOT_WORKS=yes
+    # makes it answer `id -u` with 0 and run the command (without parsing
+    # VAR=value directly, matching the real root binary).
+    cat > "$T/bin/root" <<MOCK
+#!/bin/sh
+if test "\${FAKE_ROOT_WORKS:-}" != yes; then
+    echo "root: Permission denied" >&2
+    exit 123
+fi
+if test "\$1" = id && test "\$2" = -u; then
+    echo 0
+    exit 0
+fi
+printf "%s\\n" "root \$*" >> "$CALLS"
+if test "\$1" = install && test -n "\$FAKE_INSTALL_FAILS"; then
+    case "\$*" in *" \$FAKE_INSTALL_FAILS") exit 1 ;; esac
+fi
+if test "\$1" = rm && test -n "\$FAKE_RM_KEEPS"; then
+    shift
+    for f; do
+        case "\$f" in -*|*/"\$FAKE_RM_KEEPS") ;; *) rm -f "\$f" ;; esac
+    done
+    exit 1
+fi
+"\$@"
+MOCK
     real_stat=$(command -v stat)
     cat > "$T/bin/stat" <<MOCK
 #!/bin/sh

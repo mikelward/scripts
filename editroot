@@ -1,11 +1,10 @@
 #!/bin/bash
-# edit a file, with sudo if current user lacks write permissions
+# edit a file, as root if current user lacks write permissions
 # also turns file:line into file +line
 
 set -e
 set -u
 
-SUDO=sudo                    # empty is false, non-empty is true
 EDITOR=${EDITOR:-vi}
 
 error() {
@@ -13,9 +12,19 @@ error() {
     false
 }
 
+run_as_root() {
+    if command -v root >/dev/null 2>&1 \
+            && _uid=$(root --nohome id -u </dev/null 2>/dev/null) \
+            && test "$_uid" = 0; then
+        root --nohome "$@"
+    else
+        sudo "$@"
+    fi
+}
+
 try_edit_as_root() {
     printf "You don't have permission to edit %s\n" "$1"
-    confirm "Edit as root" && "$SUDO" "$EDITOR" "$@"
+    confirm "Edit as root" && run_as_root "$EDITOR" "$@"
 }
 
 if test $# -eq 0; then
