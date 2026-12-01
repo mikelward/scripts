@@ -342,10 +342,17 @@ if $simulate; then
 	echo "/usr/sbin/update-alternatives 
 $install $priority $slaves"
 else
+	if command -v root >/dev/null 2>&1 \
+			&& _uid=$(root id -u </dev/null 2>/dev/null) \
+			&& test "$_uid" = 0; then
+		priv=root
+	else
+		priv=sudo
+	fi
 	# Intentional word splitting: $install and $slaves each expand to several
 	# update-alternatives arguments, and $priority is a bare number.
 	# shellcheck disable=SC2086
-	run sudo /usr/sbin/update-alternatives \
+	run "$priv" /usr/sbin/update-alternatives \
 $install $priority $slaves
 fi
 

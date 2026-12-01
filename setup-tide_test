@@ -307,4 +307,15 @@ check "mirror: a rerun pulls tide through the mirror" has "$calls" "git -C $T/sr
 $(rule_for https://ghe.example.com/)"
 teardown
 
+# When `root` works, privileged steps run through `root` instead of `sudo`;
+# under --no-sudo, neither `root` nor `sudo` runs.
+setup; : > "$T/gdm-defaults"; ARGS=(); run FAKE_ROOT_WORKS=yes SETUP_GDM_DEFAULTS="$T/gdm-defaults"
+check "root: prefers root over sudo when root works" has "$calls" "root dconf update"
+check "root: does not call sudo when root works" lacks "$calls" "sudo "
+teardown
+setup; : > "$T/gdm-defaults"; ARGS=(--no-sudo); run FAKE_ROOT_WORKS=yes SETUP_GDM_DEFAULTS="$T/gdm-defaults"
+check "root: --no-sudo calls neither root nor sudo" lacks "$calls" "root "
+check "root: --no-sudo leaves sudo uncalled too" lacks "$calls" "sudo "
+teardown
+
 finish

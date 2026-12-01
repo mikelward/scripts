@@ -107,7 +107,45 @@ case "$SUDO_MODE" in
         ;;
 esac
 MOCK
-    chmod +x "$sudo_tmpdir/sudo"
+    cat > "$sudo_tmpdir/root" <<'MOCK'
+#!/bin/sh
+case "${ROOT_MODE:-denied}" in
+    works)
+        if test "$1" = id && test "$2" = -u; then
+            echo 0
+            exit 0
+        fi
+        case "$SUDO_MODE" in
+            denied)
+                echo "root: permission denied" >&2
+                exit 1
+                ;;
+            missing)
+                exit 127
+                ;;
+            silent)
+                exit 42
+                ;;
+            success)
+                echo "root notice" >&2
+                exit 0
+                ;;
+        esac
+        ;;
+    nonroot)
+        if test "$1" = id && test "$2" = -u; then
+            echo 1000
+            exit 0
+        fi
+        exit 0
+        ;;
+    *)
+        echo "root: Permission denied" >&2
+        exit 123
+        ;;
+esac
+MOCK
+    chmod +x "$sudo_tmpdir/sudo" "$sudo_tmpdir/root"
     sudo_functions=$(awk '
         /^warn\(\) \{/ { copying = 1 }
         /^error\(\) \{/ { copying = 0 }
@@ -115,7 +153,7 @@ MOCK
     ' "$SETUP")
 
     set +e
-    output="$(SUDO_MODE="$sudo_mode" SUDO="$sudo_setting" PATH="$sudo_tmpdir:$PATH" \
+    output="$(SUDO_MODE="$sudo_mode" ROOT_MODE="${ROOT_MODE:-denied}" SUDO="$sudo_setting" PATH="$sudo_tmpdir:$PATH" \
         sh -c "$(extract_functions "setup_color paint")
 $sudo_functions
 sudo_or_warn apt-get update" 2>&1)"
@@ -131,7 +169,7 @@ sudo_or_warn apt-get update" 2>&1)"
 # The quiet-install helpers, which most of what a harness runs calls, and
 # one log for every harness that doesn't check its own, so none writes to
 # the real ~/.local/state.
-QUIET_FUNCTIONS="santa_lockdown cli_tools_blocked apt_was_busy apt_busy apt_frontend_allowed apt_can_ask apt_ask_hook start_setup_log log_mark log_failure run_logged brew_logged sudo_logged pkg_versions pkg_begin pkg_note upgrade_failed pkg_upgrade apt_upgradable brew_upgrade npm_install_typescript apt_install dnf_install brew_install pkg_end pkg_kept_configs install_os_packages os_release install_wallpapers"
+QUIET_FUNCTIONS="_check_root sudo santa_lockdown cli_tools_blocked apt_was_busy apt_busy apt_frontend_allowed apt_can_ask apt_ask_hook start_setup_log log_mark log_failure run_logged brew_logged sudo_logged pkg_versions pkg_begin pkg_note upgrade_failed pkg_upgrade apt_upgradable brew_upgrade npm_install_typescript apt_install dnf_install brew_install pkg_end pkg_kept_configs install_os_packages os_release install_wallpapers"
 SETUP_LOG=$(mktemp)
 export SETUP_LOG
 trap 'rm -f "$SETUP_LOG"' EXIT
@@ -481,6 +519,20 @@ printf 'sudo runs %s\n' "\$1" >> "$2"
 exec "\$@"
 MOCK
     chmod +x "$1/sudo"
+    cat > "$1/root" <<MOCK
+#!/bin/sh
+if test "${HARNESS_ROOT_WORKS:-no}" != yes; then
+    echo "root: Permission denied" >&2
+    exit 123
+fi
+if test "\$1" = id && test "\$2" = -u; then
+    echo 0
+    exit 0
+fi
+printf 'root runs %s\n' "\$1" >> "$2"
+exec "\$@"
+MOCK
+    chmod +x "$1/root"
 }
 
 # Run install_packages' Linux arm ($1: debian|redhat) against a mock package
@@ -1513,8 +1565,21 @@ fi
 echo "keycode  15 = Tab"
 echo "keycode  16 = \$key"
 MOCK
-        printf '#!/bin/sh\ntest "$1" = -n && shift\nexec "$@"\n' > "$kb_bin/sudo"
-        chmod +x "$kb_bin/dumpkeys" "$kb_bin/sudo"
+        if test "${KB_ROOT_WORKS:-no}" = yes; then
+            cat > "$kb_bin/root" <<'MOCK'
+#!/bin/sh
+if test "$1" = id && test "$2" = -u; then
+    echo 0
+    exit 0
+fi
+exec "$@"
+MOCK
+            printf '#!/bin/sh\necho "UNEXPECTED_SUDO $*" >&2\nexit 1\n' > "$kb_bin/sudo"
+            chmod +x "$kb_bin/dumpkeys" "$kb_bin/root" "$kb_bin/sudo"
+        else
+            printf '#!/bin/sh\ntest "$1" = -n && shift\nexec "$@"\n' > "$kb_bin/sudo"
+            chmod +x "$kb_bin/dumpkeys" "$kb_bin/sudo"
+        fi
     fi
     printf '#!/bin/sh\necho active\n' > "$kb_bin/systemctl"
     printf '#!/bin/sh\necho "SETXKBMAP $*"\n' > "$kb_bin/setxkbmap"
@@ -1533,7 +1598,7 @@ MOCK
         SETUP_BOOT_DIR="${KB_BOOT:-/nonexistent}" SETUP_CONSOLE_SETUP_DIR="${KB_CONSOLE_SETUP:-$kb_own_saved}" \
         SETUP_KEYBOARD_FILE="${KB_KEYBOARD_FILE:-/nonexistent}" \
         SETUP_SYSTEMD_DIR="${KB_SYSTEMD:-/nonexistent}" SETUP_INITRAMFS_CONF="${KB_INITRAMFS_CONF:-/nonexistent}" \
-        sh -c "$(extract_functions "setup_color paint info detail warn note_problem configure_keyboard console_keymap load_saved_keymap_at_boot update_boot_keymap check_console_keymap explain_console_keymap")
+        sh -c "$(extract_functions "setup_color paint info detail warn note_problem _check_root sudo configure_keyboard console_keymap load_saved_keymap_at_boot update_boot_keymap check_console_keymap explain_console_keymap")
 sudo_or_warn() { echo SUDO \"\$*\"; }
 configure_keyboard" 2>&1)"
     status=$?
@@ -2174,10 +2239,11 @@ test_sudo_success_preserves_stderr() {
 # Every privileged operation goes through the wrapper, and blocks with
 # dependent follow-up work test its result before continuing.
 test_sudo_calls_are_guarded() {
-    wrapper_sudo_calls=$(grep -c 'sudo "\$@"' "$SETUP")
+    wrapper_sudo_calls=$(grep -c 'if sudo "\$@"' "$SETUP")
+    fallback_sudo_calls=$(grep -c 'command sudo "\$@"' "$SETUP")
     unwrapped_sudo_calls=$(grep -c '^[[:space:]]*sudo ' "$SETUP" || true)
-    if test "$wrapper_sudo_calls" -ne 1 || test "$unwrapped_sudo_calls" -ne 0; then
-        echo "  FAIL: expected one wrapped sudo call and no direct sudo calls"
+    if test "$wrapper_sudo_calls" -ne 1 || test "$fallback_sudo_calls" -ne 1 || test "$unwrapped_sudo_calls" -ne 0; then
+        echo "  FAIL: expected one wrapped sudo call, one fallback call, and no direct sudo calls"
         TEST_FAILED=1
         return 1
     fi
@@ -4755,7 +4821,19 @@ run_sudo_up_front() {
 printf '%s\n' "sudo \$*" >> "$suo_tmpdir/calls"
 test "\$*" != "-n true" || test "${HARNESS_SUDO_CACHED:-no}" = yes
 MOCK
-    chmod +x "$suo_tmpdir/bin/sudo"
+    cat > "$suo_tmpdir/bin/root" <<MOCK
+#!/bin/sh
+if test "${HARNESS_ROOT_WORKS:-no}" != yes; then
+    echo "root: Permission denied" >&2
+    exit 123
+fi
+if test "\$1" = id && test "\$2" = -u; then
+    echo 0
+    exit 0
+fi
+printf '%s\n' "root \$*" >> "$suo_tmpdir/calls"
+MOCK
+    chmod +x "$suo_tmpdir/bin/sudo" "$suo_tmpdir/bin/root"
     set +e
     output="$(PATH="$suo_tmpdir/bin:$PATH" sh -c "set -e
 OS=$1
@@ -4802,6 +4880,62 @@ test_sudo_asks_nothing_on_macos_or_with_no_sudo() {
     run_sudo_up_front debian no &&
     assert_status 0 &&
     assert_eq "$calls" ""
+}
+
+# When `root` works, sudo_up_front asks for no password and starts no refresh.
+test_sudo_asks_nothing_when_root_works() {
+    HARNESS_ROOT_WORKS=yes run_sudo_up_front debian yes
+    assert_status 0 &&
+    assert_output_lacks "Asking for your sudo password" &&
+    assert_output_lacks "REFRESH_STOPPED" &&
+    assert_eq "$calls" ""
+}
+
+# sudo_or_warn prefers working `root` over `sudo`, strips `root: ` on errors,
+# falls back to `sudo` when `root` doesn't escalate to uid 0, and skips both
+# under --no-sudo.
+test_sudo_or_warn_prefers_working_root() {
+    ROOT_MODE=works run_sudo_helper success
+    assert_status 0 || return 1
+    assert_output_contains "root notice" || return 1
+    assert_output_lacks "sudo notice" || return 1
+    ROOT_MODE=works run_sudo_helper denied
+    assert_status 1 || return 1
+    assert_output_contains "Warning: sudo apt-get: permission denied" || return 1
+    assert_output_lacks "root: permission denied"
+}
+
+test_sudo_or_warn_falls_back_when_root_not_uid_zero() {
+    ROOT_MODE=nonroot run_sudo_helper success
+    assert_status 0 &&
+    assert_output_contains "sudo notice" &&
+    assert_output_lacks "root notice"
+}
+
+test_sudo_or_warn_no_sudo_skips_working_root() {
+    ROOT_MODE=works run_sudo_helper success no
+    assert_status 1 &&
+    assert_output_contains "skipping 'sudo apt-get' (--no-sudo)" &&
+    assert_output_lacks "root notice" &&
+    assert_output_lacks "sudo notice"
+}
+
+# Linux package installs pass DEBIAN_FRONTEND=noninteractive through `root env`
+# when `root` works, never invoking `sudo`.
+test_linux_packages_prefer_working_root() {
+    HARNESS_ROOT_WORKS=yes run_linux_packages debian 0
+    assert_status 0 &&
+    assert_calls_contain "root runs env" &&
+    assert_calls_contain "root runs apt-get" &&
+    assert_calls_lack "sudo runs"
+}
+
+# console_keymap uses `root dumpkeys` (without -n) when `root` works.
+test_debian_keyboard_reads_console_keymap_via_working_root() {
+    KB_ROOT_WORKS=yes KB_KEYS="apostrophe apostrophe" run_debian_keyboard setupcon
+    assert_status 0 &&
+    assert_output_contains "Text console layout is Dvorak" &&
+    assert_output_lacks "UNEXPECTED_SUDO"
 }
 
 # Run clone_or_pull's existing-checkout branch against a stub git, so nothing
@@ -6205,8 +6339,9 @@ CONFIG
         chmod +x "$ks_have"
     fi
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "$ks_tmp/calls" > "$ks_tmp/bin/sudo"
+    printf '#!/bin/sh\necho "root: Permission denied" >&2\nexit 123\n' > "$ks_tmp/bin/root"
     printf '#!/bin/sh\nexit 0\n' > "$ks_tmp/bin/restorecon"
-    chmod +x "$ks_tmp/bin/sudo" "$ks_tmp/bin/restorecon"
+    chmod +x "$ks_tmp/bin/sudo" "$ks_tmp/bin/root" "$ks_tmp/bin/restorecon"
 
     set +e
     output="$(PATH="$ks_tmp/bin:$ks_root/usr/local/bin:$ks_root/usr/bin:$PATH" \
@@ -7027,6 +7162,18 @@ run_test "sudo asks nothing when already signed in" \
     test_sudo_asks_nothing_when_signed_in
 run_test "sudo asks nothing on macOS or with --no-sudo" \
     test_sudo_asks_nothing_on_macos_or_with_no_sudo
+run_test "sudo asks nothing when root works" \
+    test_sudo_asks_nothing_when_root_works
+run_test "sudo_or_warn prefers working root over sudo" \
+    test_sudo_or_warn_prefers_working_root
+run_test "sudo_or_warn falls back to sudo when root does not escalate to uid 0" \
+    test_sudo_or_warn_falls_back_when_root_not_uid_zero
+run_test "--no-sudo skips working root too" \
+    test_sudo_or_warn_no_sudo_skips_working_root
+run_test "Linux package installs prefer working root over sudo" \
+    test_linux_packages_prefer_working_root
+run_test "Debian setup reads console keymap via working root" \
+    test_debian_keyboard_reads_console_keymap_via_working_root
 run_test "a hung ssh-agent is given up on" \
     test_a_hung_ssh_agent_is_given_up_on
 run_test "a busy setup-tide waits for its second try" \

@@ -64,9 +64,11 @@ detect_backend() {
 }
 
 # Run a command as root.
-# Uses "root" helper if available, otherwise falls back to sudo.
+# Uses "root" helper if available and working, otherwise falls back to sudo.
 run_as_root() {
-    if command -v root >/dev/null 2>&1; then
+    if command -v root >/dev/null 2>&1 \
+            && _uid=$(root --nohome id -u </dev/null 2>/dev/null) \
+            && test "$_uid" = 0; then
         root --nohome "$@"
     else
         sudo "$@"

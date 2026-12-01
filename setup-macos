@@ -146,6 +146,10 @@ ASSUME_YES=no
 SUDO=yes
 # Why SUDO is no, for the steps that say they're skipped.
 NO_SUDO_WHY="--no-sudo was given"
+# Whether Homebrew may run Karabiner's .pkg installer (which still uses
+# external sudo even when `root` works for defaults/pmset).
+KARABINER_SUDO=yes
+NO_KARABINER_SUDO_WHY=
 
 # Homebrew's ask mode is on by default, so the cask installs below stop to
 # confirm a plan the caller already asked for. setup exports this too; set it
@@ -543,6 +547,33 @@ preflight() {
     fi
 }
 
+# Whether `root` is installed and actually escalates to uid 0, tested once on
+# first use so --no-sudo never probes anything.
+_check_root() {
+    if test -z "${_use_root:-}"; then
+        if command -v root >/dev/null 2>&1 \
+                && _u=$(root id -u </dev/null 2>/dev/null) \
+                && test "$_u" = 0; then
+            _use_root=yes
+        else
+            _use_root=no
+        fi
+    fi
+    test "$_use_root" = yes
+}
+
+# Prefer `root` over `sudo` when `root` exists and works.
+sudo() {
+    if _check_root; then
+        case "${1:-}" in
+            *=*) root env "$@" ;;
+            *) root "$@" ;;
+        esac
+    else
+        command sudo "$@"
+    fi
+}
+
 # Asks for the administrator password now, while you're watching, rather
 # than when the lock screen's hostname is set at the end of a long run, and
 # keeps it fresh so nothing asks again: sudo forgets it after five minutes,
@@ -553,19 +584,36 @@ preflight() {
 SUDO_KEEPER=
 ask_for_password() {
     test "$SUDO" = yes || return 0
-    info "Some steps need administrator rights; asking for your password now."
-    if ! sudo -v; then
-        warn "sudo didn't take a password, so the steps that need administrator rights are left as steps"
-        SUDO=no
-        NO_SUDO_WHY="sudo didn't take a password"
-        return 0
+    if _check_root; then
+        # defaults and pmset run through root; only Karabiner's .pkg cask
+        # still needs Homebrew's external sudo.
+        if test "$INSTALL" = no || karabiner_path >/dev/null || ! is_command brew; then
+            return 0
+        fi
+        info "Karabiner-Elements' installer needs administrator rights; asking for your password now."
+        if ! command sudo -v; then
+            warn "sudo didn't take a password, so Karabiner-Elements' install is skipped"
+            KARABINER_SUDO=no
+            NO_KARABINER_SUDO_WHY="sudo didn't take a password"
+            return 0
+        fi
+    else
+        info "Some steps need administrator rights; asking for your password now."
+        if ! command sudo -v; then
+            warn "sudo didn't take a password, so the steps that need administrator rights are left as steps"
+            SUDO=no
+            KARABINER_SUDO=no
+            NO_SUDO_WHY="sudo didn't take a password"
+            NO_KARABINER_SUDO_WHY="sudo didn't take a password"
+            return 0
+        fi
     fi
     # Its output goes nowhere: a caller reading ours would otherwise wait
     # for it to end.
     (
         while sleep 60; do
             kill -0 "$$" 2>/dev/null || exit 0
-            sudo -n -v 2>/dev/null || exit 0
+            command sudo -n -v 2>/dev/null || exit 0
         done
     ) >/dev/null 2>&1 &
     SUDO_KEEPER=$!
@@ -1592,7 +1640,7 @@ run_tide_installer() {
     test "$VERBOSE" = yes || set --
     set -- "$@" --super win
     test "$INSTALL" = yes || set -- "$@" --no-install
-    test "$SUDO" = yes || set -- "$@" --no-sudo
+    test "$SUDO" = yes && test "$KARABINER_SUDO" = yes || set -- "$@" --no-sudo
     test "$IGNORE_ERRORS" = no || set -- "$@" --ignore-errors
     if ! _ti_todo=$(mktemp "${TMPDIR:-/tmp}/setup-todo-XXXXXX"); then
         warn "couldn't make a file for tide's installer's steps, so it lists them itself"
@@ -1738,8 +1786,8 @@ install_karabiner() {
     # Not attempted under --no-sudo: the cask is a .pkg, so Homebrew hands it
     # to the system installer and an administrator prompt appears -- exactly
     # what --no-sudo exists to avoid.
-    if test "$SUDO" = no; then
-        warn "Karabiner-Elements' installer needs administrator rights and $NO_SUDO_WHY; skipping it, so $KARABINER_MISSING_EFFECT"
+    if test "$SUDO" = no || test "$KARABINER_SUDO" = no; then
+        warn "Karabiner-Elements' installer needs administrator rights and ${NO_KARABINER_SUDO_WHY:-$NO_SUDO_WHY}; skipping it, so $KARABINER_MISSING_EFFECT"
         return 0
     fi
     if ! is_command brew; then

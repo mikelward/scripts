@@ -44,7 +44,8 @@ TESTS = \
 	ci-agents-size_test \
 	ci-test-target_test \
 	webapps_test \
-	editline_test
+	editline_test \
+	editroot_test
 
 # setup-tide's tests take most of the run; CI skips them on a pull request
 # that can't affect them (ci-test-target).

@@ -465,6 +465,44 @@ warn() {
     note_problem "Warning: $*"
 }
 
+# Whether `root` is installed and actually escalates to uid 0, tested once on
+# first use so --no-sudo never probes anything.
+_check_root() {
+    if test -z "${_use_root:-}"; then
+        if command -v root >/dev/null 2>&1 \
+                && _u=$(root id -u </dev/null 2>/dev/null) \
+                && test "$_u" = 0; then
+            _use_root=yes
+        else
+            _use_root=no
+        fi
+    fi
+    test "$_use_root" = yes
+}
+
+# Prefer `root` over `sudo` when `root` exists and works.
+sudo() {
+    if _check_root; then
+        case "${1:-}" in
+            -n)
+                shift
+                case "${1:-}" in
+                    true | -v) return 0 ;;
+                esac
+                ;;
+            -v)
+                return 0
+                ;;
+        esac
+        case "${1:-}" in
+            *=*) root env "$@" ;;
+            *) root "$@" ;;
+        esac
+    else
+        command sudo "$@"
+    fi
+}
+
 # Run one privileged command without letting a sudo failure abort the whole
 # bootstrap. Stderr is preserved on success; on failure its last non-empty
 # line is folded into a concise warning. Shell-standard 126/127 statuses are
@@ -523,6 +561,8 @@ sudo_or_warn() {
             case "$_sudo_detail" in
                 "sudo: $_sudo_name: "*) _sudo_detail=${_sudo_detail#"sudo: $_sudo_name: "} ;;
                 "sudo: "*) _sudo_detail=${_sudo_detail#"sudo: "} ;;
+                "root: $_sudo_name: "*) _sudo_detail=${_sudo_detail#"root: $_sudo_name: "} ;;
+                "root: "*) _sudo_detail=${_sudo_detail#"root: "} ;;
                 "$_sudo_name: "*) _sudo_detail=${_sudo_detail#"$_sudo_name: "} ;;
             esac
             if test -z "$_sudo_detail"; then
@@ -3533,8 +3573,14 @@ sudo_up_front() {
         debian | redhat) ;;
         *) return 0 ;;
     esac
-    command -v sudo >/dev/null 2>&1 || return 0
-    if ! sudo -n true 2>/dev/null; then
+    ! _check_root || return 0
+    if sudo -n true 2>/dev/null; then
+        _suf_status=0
+    else
+        _suf_status=$?
+    fi
+    test "$_suf_status" -ne 127 || return 0
+    if test "$_suf_status" -ne 0; then
         info "Asking for your sudo password now, so the rest of the run doesn't stop for it"
         if ! sudo -v; then
             warn "sudo didn't take a password; the steps that need it will ask again"

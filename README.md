@@ -33,11 +33,12 @@ a binary approved before it runs sees new versions at most weekly. The repos
 on every run.
 
 `setup` asks for what it needs at the start, so the rest of the run can go
-unattended. On Linux it asks for your sudo password and keeps it fresh until
-it's done. When the repos come over SSH, it signs in to their host, so a
-security key asks for its touch then, and every pull shares that connection.
-A sign-in that hasn't finished in a minute, as with a hung security key, is
-given up on with a warning.
+unattended. When `root` is installed and works, `setup` uses it instead of
+`sudo` and needs no password; otherwise, on Linux it asks for your sudo
+password and keeps it fresh until it's done. When the repos come over SSH, it
+signs in to their host, so a security key asks for its touch then, and every
+pull shares that connection. A sign-in that hasn't finished in a minute, as
+with a hung security key, is given up on with a warning.
 
 On a Linux desktop, tide is one more session at the login screen, and the
 display manager stays as it is. `--dm` picks the login screen from the next
