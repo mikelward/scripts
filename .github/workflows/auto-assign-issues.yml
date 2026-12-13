@@ -1,0 +1,30 @@
+# Assigns the repository owner to every newly opened unassigned issue so GitHub
+# delivers Participating/@mentions email notifications even when the repository
+# watch state is set to Participating & @mentions (UNSUBSCRIBED).
+#
+# Safe on public repositories: checks out no code, passes all event fields via
+# env, and holds only `issues: write` on the scoped `GITHUB_TOKEN`.
+name: auto-assign-issues
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  assign:
+    name: Assign repository owner
+    if: github.event.issue.assignee == null
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Assign repository owner
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: gh issue edit "$ISSUE" --repo "$REPO" --add-assignee "$OWNER"
