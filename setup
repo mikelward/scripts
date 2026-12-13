@@ -301,12 +301,14 @@ Options:
   --kde            Accepted for compatibility; KDE Plasma is always installed
   --tide           Install the tide session beside KDE (the default)
   --no-tide        Install KDE Plasma alone, without tide
+  --hyprland       Also install Hyprland for tide's Hyprland session (opt-in;
+                   tidesway is installed by default)
   --no-build-hyprland
-                   Use the distro's Hyprland for tide, even if it's too old
-  --no-tidewm      Don't build tidewm for tide's tidewm session, which is
-                   built beside Hyprland's by default
-  --no-tidesway    Don't build tidesway for tide's tidesway session, whose
-                   windows have rounded corners, built by default
+                   With --hyprland, use the distro's Hyprland even if it's too
+                   old
+  --tidewm         Also build tidewm for tide's tidewm session (opt-in)
+  --no-tidesway    Don't build tidesway for tide's tidesway session, built by
+                   default
   --dm DM          The login screen from the next boot: tide (greetd with
                    tide's greeter), sddm, gdm, or keep the one there is (the
                    default). SDDM and GDM are installed if they aren't
@@ -698,11 +700,10 @@ while test $# -gt 0; do
         --no-tide)
             TIDE=no
             ;;
-        --no-build-hyprland)
-            TIDE_SETUP_FLAGS="$TIDE_SETUP_FLAGS --no-build-hyprland"
+        --hyprland | --no-hyprland | --build-hyprland | --no-build-hyprland)
+            TIDE_SETUP_FLAGS="$TIDE_SETUP_FLAGS $1"
             ;;
-        # tidewm and tidesway are built by default; --tidewm and
-        # --tidesway are still taken.
+        # tidesway is built by default; Hyprland and tidewm are opt-in.
         --tidewm | --no-tidewm | --tidesway | --no-tidesway)
             TIDE_SETUP_FLAGS="$TIDE_SETUP_FLAGS $1"
             ;;
