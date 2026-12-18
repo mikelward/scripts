@@ -22,7 +22,7 @@ on:
 permissions: {}
 jobs:
   heard:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && vars.CI_RUNNER_BACKEND == 'self-hosted' && fromJSON('["self-hosted","linux","x64"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - run: 'true'

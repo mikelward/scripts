@@ -43,7 +43,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sweep:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && vars.CODEX_REVIEW_RUNNER != '' && fromJSON(vars.CODEX_REVIEW_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 65
     steps:
       - uses: mikelward/codex-review@main
