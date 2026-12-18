@@ -1,7 +1,7 @@
 ---
 trigger: always_on
 alwaysApply: true
-last_modified: 2026-11-24
+last_modified: 2026-12-18
 ---
 
 # scripts
@@ -26,8 +26,13 @@ Shared by every mikelward repo and the user-level agent config; canonical in mik
 ### Talking to the user
 
 - **Questions**. One at a time; wait for the answer.
-- **Messages**. Send one only for a question, a blocker, something to act on, or a change
-  of plan. No progress reports or narrating events.
+- **Before editing**. Before your first edit, git write, or PR for a request (including
+  after a resume), output a 1–3 line summary of the concrete changes you're about to make,
+  then proceed without waiting for confirmation.
+- **Mistakes**. Don't apologize; state what prevents it from happening again.
+- **Messages**. Beyond that pre-edit summary, send a message only for a question, a
+  blocker, something to act on, or a change of plan. No progress reports or narrating
+  steps.
 - **Claude Code**. It reliably shows only a turn's last message; put everything there.
 - **Replies**. Short, key point first, ending with open PR links and any pending
   question.
@@ -95,6 +100,9 @@ Shared by every mikelward repo and the user-level agent config; canonical in mik
 - **Red baseline**. Fix existing failures first, in their own commit.
 - **Fix fully**. Fix a reported problem's cause, everywhere it occurs (every platform,
   consumer and copy), not only the case reported.
+- **Pilot first**. For fleet-wide changes, land and verify one repo (CI green and Codex 👍)
+  before fanning out to the rest, so review findings are fixed once instead of across every
+  PR.
 - **Lasting fixes**. Fix the cause in a repo. Don't propose a step that lasts only this
   session (stopping a service, a setting in this container) or a hand edit to a dotfile:
   neither persists.
