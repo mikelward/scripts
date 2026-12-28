@@ -210,8 +210,10 @@ setup's own choices:
 - **tide's installer.** It installs Hammerspoon, `blueutil` and the DDC
   tool from Homebrew, copies tide into `~/.hammerspoon/tide`, writes
   `~/.hammerspoon/init.lua` where there's none, frees the keys tide takes
-  from macOS (Spotlight back on Cmd+Space; Switch to Desktop 1–9,
-  move-a-Space, Mission Control and App Exposé off at their stock keys),
+  from macOS (Spotlight on Control+Option+Shift+Space, reached via physical
+  Alt+Space through tide's Karabiner rule, with the previous-input-source key
+  off so Control+Space stays free for terminals and apps; Switch to Desktop
+  1–9, move-a-Space, Mission Control and App Exposé off at their stock keys),
   keeps the menu bar shown, and warns about Amethyst and Rectangle. Its
   README and `SPEC.md` (§7.3) say more. The run passes on `--no-install`,
   `--no-sudo`, `--ignore-errors` and `--verbose`; the installer's warnings join the
