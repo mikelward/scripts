@@ -3,7 +3,12 @@ name: ci
 on:
   push:
     branches: [main]
-  pull_request:
+  # `pull_request_target`, not `pull_request`: its job definitions load from
+  # main, so a pull request editing this file can't rewrite the ones that post
+  # `lanes` as the lanes App (`init` and `finalize`). Two rules keep that safe:
+  # every job that reads the pull request checks out its merge ref explicitly,
+  # and no job that runs its code names a secret or holds a write token.
+  pull_request_target:
     # `edited` is here because a retarget changes what the PR's diff is
     # measured against while the head — and any `lanes` check run already
     # minted on it — stays put, so a base change must start a fresh run.
@@ -11,16 +16,6 @@ on:
     # job would be worse, because GitHub counts a skipped required check
     # as satisfied, so skipping the lane on a "harmless" edit would let a
     # newer skipped run replace a red verdict on the same head.
-    types: [opened, synchronize, reopened, edited]
-  # `pull_request_target` as well: its job definitions load from main, so a
-  # pull request editing this file can't rewrite the ones that post `lanes` as
-  # the lanes App (`init` and `finalize`). Two rules keep that safe: every job
-  # that reads the pull request checks out its merge ref explicitly, and no job
-  # that runs its code names a secret or holds a write token.
-  #
-  # TEMPORARY: `pull_request` and the `lanes` job stay until the
-  # ruleset takes `lanes` from the App. Until then a pull request runs twice.
-  pull_request_target:
     types: [opened, synchronize, reopened, edited]
   # No workflow_dispatch: a dispatched run's workflow definition comes from
   # whichever ref was dispatched against, so dispatching against a PR branch
@@ -53,8 +48,8 @@ permissions:
 # main, or a dispatch aimed at it, gets a group of its own keyed by commit, so
 # no main run is canceled or evicted from the one pending slot a group holds.
 # Keyed on the pull request, not the ref, which is main for every
-# `pull_request_target` run, and on the event, so a pull request's two runs
-# don't cancel each other.
+# `pull_request_target` run, and on the event, so a dispatched run can't
+# cancel the one that posts `lanes`.
 #
 # An `edited` run never cancels: it carries the head as of the edit, and the
 # body edit lands just before its push, so GitHub starting it after the push's
@@ -67,9 +62,8 @@ concurrency:
 
 jobs:
   # Posts a pending `lanes` status as the lanes App before anything else runs.
-  # Only where the workflow file is main's: `pull_request` runs the pull
-  # request's own copy, and the `lanes` environment admits only main. No
-  # checkout: it reads nothing from the pull request.
+  # Only on main's own copy of this file, the one ref the `lanes` environment
+  # admits. No checkout: it reads nothing from the pull request.
   init:
     name: init
     if: github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch'
@@ -145,41 +139,10 @@ jobs:
           TARGET: ${{ steps.target.outputs.target }}
         run: make -j"$(nproc)" --output-sync=target "$TARGET"
 
-  # The one check the ruleset should require. Always runs, always reports —
-  # green only when the test job succeeded, or when it was skipped and the
-  # skip is INDEPENDENTLY verified as justified: the diff re-derived as
-  # housekeeping-only and every commit subject carrying a housekeeping
-  # prefix. Any other combination is an explicit red, never a silent pass.
-  lanes:
-    name: lanes
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: [classify, test]
-    if: always()
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.pull_request.number && format('refs/pull/{0}/merge', github.event.pull_request.number) || '' }}
-          # checkout refuses a fork's ref under pull_request_target without
-          # this. Safe: no job here that runs it holds a secret or a write token.
-          allow-unsafe-pr-checkout: true
-          persist-credentials: false
-      - uses: mikelward/lanes@main
-        with:
-          mode: gate
-          pr: ${{ github.event.pull_request.number }}
-          classify-result: ${{ needs.classify.result }}
-          # Only read on a dispatched run — the base classify recorded before
-          # the heavy job ran; a pull_request run takes the same commit from
-          # its own event payload.
-          base-sha: ${{ needs.classify.outputs.base_sha }}
-          results: >-
-            test=${{ needs.test.result }}
-
-  # Publishes the verdict as the App's `lanes` status, which is what the
-  # ruleset is to require once the App has posted it. The `lanes` job above is
-  # not skipped on `pull_request_target`: GitHub counts a skipped required
-  # check as passed.
+  # Publishes the verdict as the App's `lanes` status, the check the ruleset
+  # requires. Always runs, and passes only when the jobs it waits for passed,
+  # or when they were skipped and the engine confirms from the pull request's
+  # own diff and commits that it could skip them.
   finalize:
     name: Publish the lanes status
     runs-on: ubuntu-latest
